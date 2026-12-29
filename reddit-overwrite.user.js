@@ -2,7 +2,7 @@
 // @name         Reddit History Overwrite
 // @author       https://github.com/jackblk/
 // @namespace    http://tampermonkey.net/
-// @version      1.0
+// @version      1.1
 // @updateURL    https://github.com/jackblk/my-userscripts/raw/main/reddit-overwrite.user.js
 // @downloadURL  https://github.com/jackblk/my-userscripts/raw/main/reddit-overwrite.user.js
 // @description  Overwrite your own Reddit comments and text posts (optionally delete them after). Crawls once, resumes any time, follows Reddit's rate limits. Old Reddit only.
@@ -160,7 +160,18 @@ async function main() {
   }
   const post = (url, o) => req(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ ...o, uh: modhash }) });
+  // Bulk lookup. Reddit refuses this for some people (e.g. 403), so nothing may depend on it.
+  let infoOff = false;
   async function info(ids, each) {
+    if (infoOff) return false;
+    try { await lookup(ids, each); return true; }
+    catch (e) {
+      if (!e.final) throw e;
+      infoOff = true; log(`${e.message} for bulk lookups. Carrying on without them.`);
+      return false;
+    }
+  }
+  async function lookup(ids, each) {
     for (let i = 0; i < ids.length; i += 100) {
       (await req('/api/info.json?raw_json=1&id=' + ids.slice(i, i + 100).join(','))).data.children.forEach(each);
     }
@@ -219,14 +230,18 @@ async function main() {
     return rows;
   }
   async function readFiles() {
-    const ids = new Set();
+    const ids = new Map();
     for (const f of file.files) {
       const rows = parseCSV(await f.text()), h = (rows.shift() || []).map(x => x.trim().toLowerCase()), i = h.indexOf('id');
       const kind = h.includes('title') ? 't3_' : h.includes('parent') ? 't1_' : null;
       if (i < 0 || !kind) { log(`Skipped ${f.name}: not a Reddit comments/posts export`); continue; }
-      for (const x of rows) if (/^(t[13]_)?[a-z0-9]+$/i.test(x[i] || '')) ids.add(kind + x[i].replace(/^t[13]_/, ''));
+      const b = h.indexOf('body'), l = h.indexOf('permalink'), ti = h.indexOf('title');
+      for (const x of rows) if (/^(t[13]_)?[a-z0-9]+$/i.test(x[i] || '')) {
+        const id = kind + x[i].replace(/^t[13]_/, '');
+        ids.set(id, { id, title: x[ti] || '', body: x[b] || '', link: (x[l] || '').replace(/^https?:\/\/[^/]+/, '') });
+      }
     }
-    return [...ids].filter(wanted);
+    return [...ids.values()].filter(x => wanted(x.id));
   }
   async function crawl() {
     await login();
@@ -248,8 +263,16 @@ async function main() {
         } while (after);
         if (n < 900) break;                                    // whole history already seen
       }
-    const extra = (await readFiles()).filter(id => !found.has(id));
-    if (extra.length) { log(`Checking ${extra.length} more from your export...`); await info(extra, add); }
+    const extra = (await readFiles()).filter(x => !found.has(x.id));
+    if (extra.length) {
+      log(`Checking ${extra.length} more from your export...`);
+      if (!await info(extra.map(x => x.id), add)) {
+        // Can't see their current state: use the export's text, but never requeue something already on the list
+        const fresh = extra.filter(x => !found.has(x.id) && !st.list.has(x.id));
+        fresh.forEach(x => found.set(x.id, x));
+        log(`Added ${fresh.length} straight from the export.`);
+      }
+    }
     let already = 0; const orig = [];
     for (const x of found.values()) {
       const ow = !!x.body && overwritten(x.body), need = !!x.body && x.body !== '[deleted]' && !ow;
@@ -277,7 +300,7 @@ async function main() {
       const j = await post('/api/editusertext', { api_type: 'json', thing_id: id, text: body });
       if (!j.json) throw new Error('unexpected reply');
       const err = j.json.errors?.[0];
-      if (!err) return;
+      if (!err) return j.json.data?.things?.[0]?.data;
       if (err[0] !== 'RATELIMIT') throw new Error(err.slice(0, 2).join(': '));
       const m = /(\d+)\s*(minute|second|millisecond)/.exec(err[1] || '');
       const s = m ? (m[2] === 'minute' ? (+m[1] + 1) * 60 : m[2] === 'second' ? +m[1] + 2 : 2) : RATE_WAIT_S;
@@ -296,12 +319,19 @@ async function main() {
     if (custom && !st.T.includes(norm(custom))) { st.T.push(norm(custom)); save('T'); }
     let sent = new Map(), n = 0, ok = 0, fails = 0, streak = 0, strikes = 0, next = 0, delQ = []; const t0 = Date.now();
     const pace = async () => { const w = next - Date.now(); if (w > 0) await sleep(w); next = Date.now() + gap; };
-    const verify = async () => {                               // make sure the edits really saved
+    const shown = d => {                                       // the text Reddit says it stored, if it says
+      const v = d && (d.body ?? d.selftext ?? d.contentText);
+      if (typeof v !== 'string') return null;
+      const t = document.createElement('textarea'); t.innerHTML = v; return norm(t.value);
+    };
+    const good = id => { ok++; if (del) delQ.push(id); };
+    // sent holds only edits whose reply didn't already prove they saved: id -> [text, reply showed other text]
+    const verify = async () => {
       if (!sent.size) return;
       const chk = sent, bad = new Set(chk.keys()); sent = new Map();
-      await info([...chk.keys()], t => { if (norm(t.data.body ?? t.data.selftext) === norm(chk.get(t.data.name))) bad.delete(t.data.name); });
-      if (del) for (const id of chk.keys()) if (!bad.has(id)) delQ.push(id);
-      ok += chk.size - bad.size;
+      const could = await info([...chk.keys()], t => { if (norm(t.data.body ?? t.data.selftext) === norm(chk.get(t.data.name)[0])) bad.delete(t.data.name); });
+      if (!could) for (const [id, v] of chk) if (!v[1]) bad.delete(id);   // no way to look: Reddit accepted it without an error
+      for (const id of chk.keys()) if (!bad.has(id)) good(id);
       if (bad.size) { bad.forEach(id => { st.E.delete(id); st.F.add(id); }); save('E'); save('F'); log(`${bad.size} edits didn't save, kept on the list.`); }
     };
     const failed = (id, e) => { fails++; st.F.add(id); save('F'); log(`Skipped ${id}: ${e.message}`); };
@@ -319,9 +349,9 @@ async function main() {
       try {
         if (needsEdit(id)) {
           const body = custom || scramble(st.list.get(id)[0]);
-          await pace(); await edit(id, body);
-          sent.set(id, body);
+          await pace(); const now = shown(await edit(id, body));
           st.E.add(id); save('E');
+          if (now === norm(body)) good(id); else sent.set(id, [body, now !== null]);
         } else if (del) delQ.push(id);
         if (st.F.delete(id)) save('F');
         n++; streak = 0; strikes = 0;
@@ -335,14 +365,15 @@ async function main() {
           if (!stop) await login();
         }
       }
-      if (sent.size + delQ.length >= CHECK_EVERY) { await flush(); log(`${n} / ${batch.length}`); }
+      if (sent.size + delQ.length >= CHECK_EVERY) await flush();
+      if (n && n % CHECK_EVERY === 0) log(`${n} / ${batch.length}`);
       if (n >= 20) rate = n / ((Date.now() - t0) / 60000);
       show();
     }
     const stopped = stop; stop = false;
     if (stopped) await verify(); else await flush();
-    log(`${stopped ? 'Stopped' : 'Finished'}. ${n} processed, ${ok} edits confirmed, ${fails} skipped, ${pending().length} left.`);
-    if (limit === 3 && !del) await info(batch, t => log(location.origin + t.data.permalink));
+    log(`${stopped ? 'Stopped' : 'Finished'}. ${n} processed, ${ok} edits ${infoOff ? "accepted by Reddit" : "confirmed"}, ${fails} skipped, ${pending().length} left.`);
+    if (limit === 3 && !del) for (const x of await originals()) if (batch.includes(x.id)) log(location.origin + x.link);
   }
 
   await guard(async () => { await login();
