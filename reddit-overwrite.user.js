@@ -2,7 +2,7 @@
 // @name         Reddit History Overwrite
 // @author       https://github.com/jackblk/
 // @namespace    http://tampermonkey.net/
-// @version      1.1
+// @version      1.2
 // @updateURL    https://github.com/jackblk/my-userscripts/raw/main/reddit-overwrite.user.js
 // @downloadURL  https://github.com/jackblk/my-userscripts/raw/main/reddit-overwrite.user.js
 // @description  Overwrite your own Reddit comments and text posts (optionally delete them after). Crawls once, resumes any time, follows Reddit's rate limits. Old Reddit only.
@@ -20,14 +20,24 @@
   // Show the button only on old Reddit, on your own profile
   const user = window.r?.config?.logged, page = location.pathname.split('/')[2] || '';
   if (!user || ![String(user).toLowerCase(), 'me'].includes(page.toLowerCase())) return;
-  const open = document.createElement('button');
-  open.type = 'button'; open.id = 'row-open'; open.textContent = 'Overwrite history';
-  Object.assign(open.style, { position: 'fixed', bottom: '20px', right: '20px', zIndex: 2147483646, padding: '8px 12px', cursor: 'pointer' });
-  open.onclick = () => {
+  const open = document.createElement('a');
+  open.href = '#'; open.id = 'row-open'; open.textContent = 'overwrite history';
+  open.onclick = e => {
+    e.preventDefault();
     const p = document.getElementById('row-panel');
     if (p) p.style.display = p.style.display === 'none' ? '' : 'none'; else main();
   };
-  document.body.append(open);
+  // Header, left of the username; floating in the corner if that spot isn't there
+  const name = document.querySelector('#header-bottom-right .user');
+  if (name) {
+    const sep = document.createElement('span');
+    sep.className = 'separator'; sep.textContent = '|';
+    name.before(open, sep);
+  } else {
+    Object.assign(open.style, { position: 'fixed', bottom: '20px', right: '20px', zIndex: 2147483646,
+      padding: '8px 12px', background: '#fff', border: '1px solid #444' });
+    document.body.append(open);
+  }
 
 async function main() {
   let gap = 0;                    // no fixed delay: Reddit's rate-limit headers set the pace

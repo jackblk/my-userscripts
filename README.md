@@ -27,6 +27,6 @@ Overwrites all your own Reddit comments and text posts with random words or your
 - Can read `comments.csv` / `posts.csv` from your [Reddit data export](https://www.reddit.com/settings/data-request) to reach older items
 - Keeps your original text in the browser until you clear it, with a button to download it
 
-Open your profile on old.reddit.com and click **Overwrite history**. Changes on Reddit can't be undone, so download the backup and use **Test on 3** first. Press **Clear saved data** before uninstalling.
+Open your profile on old.reddit.com and click **overwrite history** next to your username at the top right. Changes on Reddit can't be undone, so download the backup and use **Test on 3** first. Press **Clear saved data** before uninstalling.
 
 [Install](https://github.com/jackblk/my-userscripts/raw/main/reddit-overwrite.user.js)
